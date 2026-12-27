@@ -1,0 +1,25 @@
+[package]
+name = "core-extractor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+core-state.workspace = true
+rayon.workspace = true
+zip.workspace = true
+flate2.workspace = true
+xz2.workspace = true
+zstd.workspace = true
+tar.workspace = true
+sevenz-rust.workspace = true
+sha2.workspace = true
+blake3.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
