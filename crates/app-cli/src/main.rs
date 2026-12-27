@@ -1,12 +1,16 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use core_downloader::batch::{download_batch, parse_batch_urls, BatchOptions};
-use core_downloader::{download_http, DownloadEvent, DownloadOptions};
+use core_downloader::{
+    download_dash, download_hls, download_http, download_with_ytdlp, inspect_torrent_file,
+    DownloadEvent, DownloadOptions, TorrentEngine, TorrentOptions,
+};
 use core_extractor::extract_atomic;
+use core_providers::{install_pipeline, uninstall_package, InstallTarget, PipelineOptions};
 use core_state::{AppConfig, ChecksumSpec, StateStore};
 use indicatif::{ProgressBar, ProgressStyle};
 use tokio::sync::mpsc;
@@ -25,9 +29,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Download a file or batch list of URLs using segmented HTTP Range work-stealing
+    /// Download a file, magnet/torrent, HLS/DASH stream, or batch URL list
     Get {
-        /// URL to download (optional when --batch is provided)
+        /// URL, magnet: link, or path to .torrent file (optional when --batch is provided)
         source: Option<String>,
         /// Path to a text file containing one URL per line
         #[arg(long)]
@@ -53,6 +57,35 @@ enum Commands {
         /// Max concurrent files in batch mode
         #[arg(long, default_value_t = 3)]
         parallel: usize,
+        /// List files in a .torrent without downloading
+        #[arg(long)]
+        list_files: bool,
+        /// Comma-separated file indices to download selectively from a torrent
+        #[arg(long)]
+        files: Option<String>,
+        /// Enable sequential torrent download mode
+        #[arg(long)]
+        sequential: bool,
+        /// Upload rate limit in bytes per second for BitTorrent
+        #[arg(long)]
+        upload_limit: Option<u64>,
+        /// Force yt-dlp adapter for streaming web links
+        #[arg(long)]
+        ytdlp: bool,
+    },
+    /// Install one or more targets through the 3-stage pipeline
+    Install {
+        /// Targets (URL, owner/repo[@tag], gitlab:group/proj[@tag], apt:pkg, .deb, .AppImage, .msi, .exe, archive)
+        #[arg(required = true)]
+        targets: Vec<String>,
+        /// Parallel connections per download
+        #[arg(short, long, default_value_t = 16)]
+        connections: usize,
+    },
+    /// Remove an installed package by name
+    Remove {
+        /// Package name
+        name: String,
     },
     /// Extract an archive (.zip, .tar.gz, .tar.xz, .tar.zst, .7z) atomically
     Extract {
@@ -68,8 +101,12 @@ enum Commands {
         #[arg(long)]
         blake3: Option<String>,
     },
-    /// List recorded downloads and installed packages
-    List,
+    /// List recorded downloads and/or installed packages
+    List {
+        /// Show installed packages instead of downloads
+        #[arg(long)]
+        packages: bool,
+    },
 }
 
 fn build_checksum(sha256: Option<String>, blake3: Option<String>) -> Option<ChecksumSpec> {
@@ -93,6 +130,14 @@ fn human_bytes(bytes: u64) -> String {
     } else {
         format!("{val:.2} {}", UNITS[idx])
     }
+}
+
+fn parse_file_indices(raw: &str) -> Result<Vec<usize>, String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<usize>().map_err(|_| format!("invalid file index '{s}'")))
+        .collect()
 }
 
 #[tokio::main]
@@ -129,13 +174,19 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
             blake3,
             preserve_structure,
             parallel,
+            list_files,
+            files,
+            sequential,
+            upload_limit,
+            ytdlp,
         } => {
             let out_dir = output_dir.unwrap_or(cfg.download_dir);
             let cancel = CancellationToken::new();
 
             if let Some(batch_file) = batch {
-                let raw = std::fs::read_to_string(&batch_file)
-                    .map_err(|e| format!("failed to read batch file {}: {e}", batch_file.display()))?;
+                let raw = std::fs::read_to_string(&batch_file).map_err(|e| {
+                    format!("failed to read batch file {}: {e}", batch_file.display())
+                })?;
                 let urls = parse_batch_urls(&raw);
                 if urls.is_empty() {
                     return Err("batch file contains no URLs".into());
@@ -175,7 +226,84 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
                 return Ok(());
             }
 
-            let url = source.ok_or_else(|| "provide a <SOURCE> URL or --batch <FILE>".to_string())?;
+            let url = source.ok_or_else(|| "provide a <SOURCE> or --batch <FILE>".to_string())?;
+            let lower = url.to_ascii_lowercase();
+
+            // Torrent inspection / download
+            if lower.ends_with(".torrent") || url.starts_with("magnet:") {
+                if list_files && lower.ends_with(".torrent") {
+                    let meta = inspect_torrent_file(Path::new(&url)).map_err(|e| e.to_string())?;
+                    println!("Torrent:   {}", meta.name);
+                    println!("Info hash: {}", meta.info_hash);
+                    println!("Total:     {}", human_bytes(meta.total_size));
+                    for f in meta.files {
+                        println!("  [{}] {} ({})", f.index, f.path, human_bytes(f.size));
+                    }
+                    return Ok(());
+                }
+                let only_files = match files {
+                    Some(raw) => Some(parse_file_indices(&raw)?),
+                    None => None,
+                };
+                let engine = TorrentEngine::new(
+                    out_dir.clone(),
+                    true,
+                    upload_limit.or(cfg.torrent_upload_limit_bps),
+                    limit,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                println!("Starting BitTorrent download into {}...", out_dir.display());
+                engine
+                    .download(
+                        &url,
+                        TorrentOptions {
+                            output_dir: out_dir,
+                            only_files,
+                            sequential,
+                            upload_limit_bps: upload_limit.or(cfg.torrent_upload_limit_bps),
+                            download_limit_bps: limit,
+                            enable_dht: true,
+                        },
+                        None,
+                        cancel,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                engine.stop().await;
+                println!("Torrent download completed.");
+                return Ok(());
+            }
+
+            // yt-dlp adapter
+            if ytdlp {
+                println!("Downloading via yt-dlp into {}...", out_dir.display());
+                download_with_ytdlp(&url, &out_dir, None, cancel)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!("yt-dlp download completed.");
+                return Ok(());
+            }
+
+            // Native HLS / DASH segmented streaming
+            if lower.contains(".m3u8") {
+                let target = out_dir.join("stream.mp4");
+                download_hls(&url, &target, connections.clamp(1, 32), None, cancel)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!("Saved HLS stream to {}", target.display());
+                return Ok(());
+            }
+            if lower.contains(".mpd") {
+                let target = out_dir.join("stream.mp4");
+                download_dash(&url, &target, connections.clamp(1, 32), None, cancel)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!("Saved DASH stream to {}", target.display());
+                return Ok(());
+            }
+
+            // Direct HTTP/HTTPS segmented download
             let (tx, mut rx) = mpsc::channel(128);
             let pb = ProgressBar::new(0);
             if let Ok(style) = ProgressStyle::with_template(
@@ -208,7 +336,6 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
                         DownloadEvent::Progress { downloaded, .. } => {
                             pb_clone.set_position(downloaded);
                         }
-                        DownloadEvent::WorkStolen { .. } => {}
                         DownloadEvent::Completed { total_bytes, .. } => {
                             pb_clone.set_position(total_bytes);
                             pb_clone.finish_with_message("done");
@@ -242,6 +369,57 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
             }
             Ok(())
         }
+        Commands::Install {
+            targets,
+            connections,
+        } => {
+            let mut parsed = Vec::with_capacity(targets.len());
+            for raw in targets {
+                parsed.push(InstallTarget::parse(&raw).map_err(|e| e.to_string())?);
+            }
+            let root = AppConfig::project_dirs()
+                .map(|d| d.data_local_dir().to_path_buf())
+                .unwrap_or_else(|_| PathBuf::from(".tachyon"));
+            let bin_dir = AppConfig::default_bin_dir().unwrap_or_else(|_| root.join("bin"));
+            let opts = PipelineOptions {
+                apps_dir: root.join("apps"),
+                bin_dir,
+                shortcuts_dir: root.join("applications"),
+                connections: connections.clamp(1, 32),
+                create_shortcuts: true,
+                store,
+            };
+
+            let results = install_pipeline(parsed, opts, None, CancellationToken::new()).await;
+            let mut failures = 0usize;
+            for res in results {
+                match res {
+                    Ok(pkg) => println!(
+                        "Installed {} ({}) via {}",
+                        pkg.name,
+                        pkg.version.as_deref().unwrap_or("unversioned"),
+                        pkg.provider
+                    ),
+                    Err(e) => {
+                        failures += 1;
+                        eprintln!("Install error: {e}");
+                    }
+                }
+            }
+            if failures > 0 {
+                return Err(format!("{failures} package(s) failed to install"));
+            }
+            Ok(())
+        }
+        Commands::Remove { name } => {
+            let store = store.ok_or_else(|| "state database unavailable".to_string())?;
+            if uninstall_package(&store, &name).map_err(|e| e.to_string())? {
+                println!("Removed {name}");
+                Ok(())
+            } else {
+                Err(format!("package '{name}' not found"))
+            }
+        }
         Commands::Extract {
             archive,
             output_dir,
@@ -259,11 +437,29 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
             );
             Ok(())
         }
-        Commands::List => {
+        Commands::List { packages } => {
             let Some(store) = store else {
                 println!("No state database available.");
                 return Ok(());
             };
+            if packages {
+                let pkgs = store.list_packages().map_err(|e| e.to_string())?;
+                if pkgs.is_empty() {
+                    println!("No installed packages yet.");
+                } else {
+                    println!("Installed packages ({}):", pkgs.len());
+                    for p in pkgs {
+                        println!(
+                            "  {} ({}) [{}] -> {}",
+                            p.name,
+                            p.version.as_deref().unwrap_or("?"),
+                            p.provider,
+                            p.install_path.display()
+                        );
+                    }
+                }
+                return Ok(());
+            }
             let downloads = store.list_downloads().map_err(|e| e.to_string())?;
             if downloads.is_empty() {
                 println!("No recorded downloads yet.");

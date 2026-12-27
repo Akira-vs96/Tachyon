@@ -4,6 +4,7 @@ members = [
     "crates/core-state",
     "crates/core-downloader",
     "crates/core-extractor",
+    "crates/core-providers",
     "crates/app-cli",
 ]
 
@@ -19,6 +20,7 @@ repository = "https://github.com/Akira-vs96/Tachyon"
 core-state = { path = "crates/core-state" }
 core-downloader = { path = "crates/core-downloader" }
 core-extractor = { path = "crates/core-extractor" }
+core-providers = { path = "crates/core-providers" }
 
 # Async / Runtime
 tokio = { version = "1", features = ["full"] }
@@ -26,9 +28,11 @@ tokio-util = { version = "0.7", features = ["rt"] }
 futures-util = "0.3"
 bytes = "1"
 
-# HTTP / Networking
+# HTTP / Networking / Torrent / Streaming
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "gzip", "json"] }
 url = { version = "2", features = ["serde"] }
+librqbit = { version = "8.1", default-features = false, features = ["rust-tls"] }
+roxmltree = "0.21"
 
 # Serialization / Errors / Logging
 serde = { version = "1", features = ["derive"] }
@@ -56,9 +60,10 @@ tar = "0.4"
 sevenz-rust = "0.6"
 tempfile = "3"
 
-# CLI
+# CLI / System
 clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
+which = "8"
 
 # Dev / Testing
 axum = "0.7"
