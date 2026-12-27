@@ -5,6 +5,7 @@ members = [
     "crates/core-downloader",
     "crates/core-extractor",
     "crates/core-providers",
+    "crates/core-netboost",
     "crates/app-cli",
 ]
 
@@ -21,6 +22,7 @@ core-state = { path = "crates/core-state" }
 core-downloader = { path = "crates/core-downloader" }
 core-extractor = { path = "crates/core-extractor" }
 core-providers = { path = "crates/core-providers" }
+core-netboost = { path = "crates/core-netboost" }
 
 # Async / Runtime
 tokio = { version = "1", features = ["full"] }
@@ -64,6 +66,7 @@ tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 indicatif = "0.17"
 which = "8"
+sysinfo = "0.33"
 
 # Dev / Testing
 axum = "0.7"

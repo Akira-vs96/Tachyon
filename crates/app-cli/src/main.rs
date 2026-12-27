@@ -10,6 +10,10 @@ use core_downloader::{
     DownloadEvent, DownloadOptions, TorrentEngine, TorrentOptions,
 };
 use core_extractor::extract_atomic;
+use core_netboost::{
+    benchmark_routes, AutoBoostPolicy, LocalProxyServer, NetworkRestoreGuard,
+    RouteBenchmarkConfig, SystemCommandRunner, WarpController,
+};
 use core_providers::{install_pipeline, uninstall_package, InstallTarget, PipelineOptions};
 use core_state::{AppConfig, ChecksumSpec, StateStore};
 use indicatif::{ProgressBar, ProgressStyle};
@@ -106,6 +110,37 @@ enum Commands {
         /// Show installed packages instead of downloads
         #[arg(long)]
         packages: bool,
+    },
+    /// Benchmark direct ISP, DoH edges, and Cloudflare WARP routes for a URL
+    Bench {
+        /// Target URL to benchmark
+        url: String,
+        /// Include Cloudflare WARP probe (restores initial WARP state afterward)
+        #[arg(long)]
+        warp: bool,
+        /// Skip DoH resolver benchmarking
+        #[arg(long)]
+        no_doh: bool,
+    },
+    /// Boost a target URL/domain with optional auto-WARP and split tunneling
+    Boost {
+        /// Target URL or hostname
+        target: String,
+        /// Automatically toggle WARP only if speedup exceeds --threshold percent
+        #[arg(long)]
+        auto: bool,
+        /// Minimum speedup threshold percentage
+        #[arg(long, default_value_t = 25.0)]
+        threshold: f64,
+        /// Add host to WARP split tunnel for this session
+        #[arg(long)]
+        split_tunnel: bool,
+    },
+    /// Start local connection-pooled HTTP/CONNECT accelerator proxy on 127.0.0.1
+    Proxy {
+        /// Local port to listen on
+        #[arg(long, default_value_t = 18080)]
+        port: u16,
     },
 }
 
@@ -476,6 +511,122 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
                     );
                 }
             }
+            Ok(())
+        }
+        Commands::Bench { url, warp, no_doh } => {
+            let ctrl = WarpController::system();
+            let cfg_bench = RouteBenchmarkConfig {
+                test_doh: !no_doh,
+                test_warp: warp,
+                doh_resolvers: cfg.doh_resolvers,
+                ..Default::default()
+            };
+            let report = benchmark_routes::<SystemCommandRunner>(
+                &url,
+                cfg_bench,
+                Some(&ctrl),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            println!(
+                "Direct: {:>10.2} KiB/s (TTFB {:.1} ms)",
+                report.direct.speed_bps / 1024.0,
+                report.direct.ttfb_ms
+            );
+            for cand in &report.candidates {
+                if let Some(err) = &cand.error {
+                    println!("  {}: error ({err})", cand.route);
+                } else {
+                    println!(
+                        "  {}: {:>10.2} KiB/s (TTFB {:.1} ms)",
+                        cand.route,
+                        cand.speed_bps / 1024.0,
+                        cand.ttfb_ms
+                    );
+                }
+            }
+            println!(
+                "Best route: {} (+{:.1}%)",
+                report.best_route, report.speedup_pct
+            );
+            Ok(())
+        }
+        Commands::Boost {
+            target,
+            auto,
+            threshold,
+            split_tunnel,
+        } => {
+            let ctrl = std::sync::Arc::new(WarpController::system());
+            if !ctrl.is_installed() {
+                return Err("warp-cli is not installed; install Cloudflare WARP to use route boosting".into());
+            }
+            let status = ctrl.status().map_err(|e| e.to_string())?;
+            println!("WARP initial status: {status:?}");
+            let mut guard =
+                NetworkRestoreGuard::capture(ctrl.clone()).map_err(|e| e.to_string())?;
+            if auto && target.starts_with("http") {
+                let policy = AutoBoostPolicy::new(threshold);
+                let report = benchmark_routes(
+                    &target,
+                    RouteBenchmarkConfig {
+                        test_warp: true,
+                        ..Default::default()
+                    },
+                    Some(ctrl.as_ref()),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                if let Some(w) = report.candidates.iter().find(|c| c.route == "warp") {
+                    if policy.should_boost(report.direct.speed_bps, w.speed_bps) {
+                        guard.engage_warp().map_err(|e| e.to_string())?;
+                        println!("Auto-boost engaged (+{:.1}% speedup)", report.speedup_pct);
+                    } else {
+                        println!(
+                            "Direct route kept (WARP speedup {:.1}% < {:.1}% threshold)",
+                            report.speedup_pct, threshold
+                        );
+                    }
+                }
+            } else {
+                guard.engage_warp().map_err(|e| e.to_string())?;
+            }
+            if split_tunnel {
+                let host = target
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .split('/')
+                    .next()
+                    .unwrap_or(&target);
+                guard
+                    .add_split_tunnel_host(host)
+                    .map_err(|e| e.to_string())?;
+                println!("Added split-tunnel host: {host}");
+            }
+            println!("Boost active. Press Ctrl+C to stop and restore initial network state.");
+            let _ = tokio::signal::ctrl_c().await;
+            guard.restore().map_err(|e| e.to_string())?;
+            println!("Initial network state restored.");
+            Ok(())
+        }
+        Commands::Proxy { port } => {
+            let proxy = LocalProxyServer::start(port)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "Tachyon local HTTP/CONNECT proxy listening on http://{}",
+                proxy.bind_addr()
+            );
+            println!("Press Ctrl+C to stop.");
+            let _ = tokio::signal::ctrl_c().await;
+            let stats = proxy.stats();
+            proxy.shutdown();
+            println!(
+                "Proxy stopped. Requests: {}, Rx: {}, Tx: {}",
+                stats.total_requests,
+                human_bytes(stats.rx_bytes),
+                human_bytes(stats.tx_bytes)
+            );
             Ok(())
         }
     }
