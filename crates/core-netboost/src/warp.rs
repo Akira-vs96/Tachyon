@@ -1,7 +1,9 @@
 use std::process::Command;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dns_health::{DnsHealthChecker, DnsHealthReport};
 use crate::error::NetBoostError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +152,37 @@ impl<R: CommandRunner> WarpController<R> {
             });
         }
         Ok(())
+    }
+
+    /// Connects WARP and verifies system DNS resolution; if DNS stalls (e.g. stuck on
+    /// `127.0.2.2`/`127.0.2.3`), immediately rolls back via `disconnect()` and returns `DnsStalled`.
+    pub fn connect_checked(
+        &self,
+        dns: &dyn DnsHealthChecker,
+        probe_host: &str,
+        timeout: Duration,
+    ) -> Result<DnsHealthReport, NetBoostError> {
+        self.connect()?;
+        let report = dns.check_dns(probe_host, timeout);
+        if !report.healthy {
+            let _ = self.disconnect();
+            let warning = report
+                .warning
+                .unwrap_or_else(|| "System DNS failed after connecting Cloudflare WARP.".into());
+            return Err(NetBoostError::DnsStalled { warning });
+        }
+        Ok(report)
+    }
+
+    /// Disconnects WARP and checks whether system DNS recovered cleanly.
+    pub fn disconnect_checked(
+        &self,
+        dns: &dyn DnsHealthChecker,
+        probe_host: &str,
+        timeout: Duration,
+    ) -> Result<DnsHealthReport, NetBoostError> {
+        self.disconnect()?;
+        Ok(dns.check_dns(probe_host, timeout))
     }
 
     pub fn list_split_tunnel_hosts(&self) -> Result<Vec<String>, NetBoostError> {

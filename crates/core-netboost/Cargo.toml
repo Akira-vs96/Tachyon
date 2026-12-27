@@ -17,8 +17,6 @@ tracing.workspace = true
 which.workspace = true
 url.workspace = true
 sysinfo.workspace = true
-uuid.workspace = true
-chrono.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

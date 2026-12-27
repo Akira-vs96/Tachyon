@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use tracing::{info, warn};
 
+use crate::dns_health::{DnsHealthChecker, DnsHealthReport};
 use crate::error::NetBoostError;
 use crate::warp::{CommandRunner, WarpController};
 
@@ -77,6 +79,42 @@ impl<R: CommandRunner> NetworkRestoreGuard<R> {
             info!("engaged Cloudflare WARP for boosted transfer");
         }
         Ok(())
+    }
+
+    /// Engages WARP and checks DNS health. If DNS stalls, rolls back immediately and leaves
+    /// `engaged_warp = false`.
+    pub fn engage_warp_checked(
+        &mut self,
+        dns: &dyn DnsHealthChecker,
+        probe_host: &str,
+        timeout: Duration,
+    ) -> Result<DnsHealthReport, NetBoostError> {
+        if !self.initial_connected && !self.engaged_warp {
+            let report = self.controller.connect_checked(dns, probe_host, timeout)?;
+            self.engaged_warp = true;
+            info!("engaged Cloudflare WARP with healthy DNS check");
+            return Ok(report);
+        }
+        Ok(DnsHealthReport::ok())
+    }
+
+    /// Restores initial network state and returns a DNS health report if WARP was disconnected.
+    pub fn restore_checked(
+        &mut self,
+        dns: &dyn DnsHealthChecker,
+        probe_host: &str,
+        timeout: Duration,
+    ) -> Result<Option<DnsHealthReport>, NetBoostError> {
+        let should_check = self.engaged_warp && !self.initial_connected;
+        self.restore()?;
+        if should_check {
+            let report = dns.check_dns(probe_host, timeout);
+            if let Some(ref w) = report.warning {
+                warn!("{w}");
+            }
+            return Ok(Some(report));
+        }
+        Ok(None)
     }
 
     pub fn add_split_tunnel_host(&mut self, host: &str) -> Result<(), NetBoostError> {

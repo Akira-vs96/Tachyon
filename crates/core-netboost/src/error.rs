@@ -23,6 +23,9 @@ pub enum NetBoostError {
     #[error("invalid URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
 
+    #[error("DNS stalled after WARP state change: {warning}")]
+    DnsStalled { warning: String },
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

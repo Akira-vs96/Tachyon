@@ -12,7 +12,8 @@ use core_downloader::{
 use core_extractor::extract_atomic;
 use core_netboost::{
     benchmark_routes, AutoBoostPolicy, LocalProxyServer, NetworkRestoreGuard,
-    RouteBenchmarkConfig, SystemCommandRunner, WarpController,
+    RouteBenchmarkConfig, SystemCommandRunner, SystemDnsHealthChecker, WarpController,
+    DEFAULT_DNS_PROBE_HOST, DEFAULT_DNS_PROBE_TIMEOUT,
 };
 use core_providers::{install_pipeline, uninstall_package, InstallTarget, PipelineOptions};
 use core_state::{AppConfig, ChecksumSpec, StateStore};
@@ -565,6 +566,7 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
             println!("WARP initial status: {status:?}");
             let mut guard =
                 NetworkRestoreGuard::capture(ctrl.clone()).map_err(|e| e.to_string())?;
+            let dns_checker = SystemDnsHealthChecker::new();
             if auto && target.starts_with("http") {
                 let policy = AutoBoostPolicy::new(threshold);
                 let report = benchmark_routes(
@@ -579,7 +581,13 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
                 .map_err(|e| e.to_string())?;
                 if let Some(w) = report.candidates.iter().find(|c| c.route == "warp") {
                     if policy.should_boost(report.direct.speed_bps, w.speed_bps) {
-                        guard.engage_warp().map_err(|e| e.to_string())?;
+                        guard
+                            .engage_warp_checked(
+                                &dns_checker,
+                                DEFAULT_DNS_PROBE_HOST,
+                                DEFAULT_DNS_PROBE_TIMEOUT,
+                            )
+                            .map_err(|e| e.to_string())?;
                         println!("Auto-boost engaged (+{:.1}% speedup)", report.speedup_pct);
                     } else {
                         println!(
@@ -589,7 +597,13 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
                     }
                 }
             } else {
-                guard.engage_warp().map_err(|e| e.to_string())?;
+                guard
+                    .engage_warp_checked(
+                        &dns_checker,
+                        DEFAULT_DNS_PROBE_HOST,
+                        DEFAULT_DNS_PROBE_TIMEOUT,
+                    )
+                    .map_err(|e| e.to_string())?;
             }
             if split_tunnel {
                 let host = target
@@ -605,7 +619,18 @@ async fn run(cli: Cli, cfg: AppConfig, store: Option<StateStore>) -> Result<(), 
             }
             println!("Boost active. Press Ctrl+C to stop and restore initial network state.");
             let _ = tokio::signal::ctrl_c().await;
-            guard.restore().map_err(|e| e.to_string())?;
+            if let Some(report) = guard
+                .restore_checked(
+                    &dns_checker,
+                    DEFAULT_DNS_PROBE_HOST,
+                    DEFAULT_DNS_PROBE_TIMEOUT,
+                )
+                .map_err(|e| e.to_string())?
+            {
+                if let Some(warning) = report.warning {
+                    eprintln!("warning: {warning}");
+                }
+            }
             println!("Initial network state restored.");
             Ok(())
         }

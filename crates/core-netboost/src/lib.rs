@@ -2,6 +2,7 @@
 
 pub mod auto_toggle;
 pub mod benchmark;
+pub mod dns_health;
 pub mod doh;
 pub mod error;
 pub mod process_watcher;
@@ -11,6 +12,10 @@ pub mod warp;
 pub use auto_toggle::{AutoBoostPolicy, NetworkRestoreGuard};
 pub use benchmark::{
     benchmark_routes, BenchmarkReport, RouteBenchmarkConfig, RouteMetric,
+};
+pub use dns_health::{
+    parse_resolv_conf_warp_dns, DnsHealthChecker, DnsHealthReport, SystemDnsHealthChecker,
+    DEFAULT_DNS_PROBE_HOST, DEFAULT_DNS_PROBE_TIMEOUT,
 };
 pub use doh::{benchmark_doh_resolvers, DohEdgeResult, DEFAULT_DOH_RESOLVERS};
 pub use error::NetBoostError;
