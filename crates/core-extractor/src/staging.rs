@@ -33,8 +33,11 @@ pub fn extract_atomic(
         None => compute_sha256(archive_path)?,
     };
 
-    let parent = dest_dir.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    let parent = match dest_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => core_state::AppConfig::default_staging_dir(),
+    };
+    fs::create_dir_all(&parent)?;
 
     let staging_dir = parent.join(format!(".tachyon-staging-{}", Uuid::new_v4()));
     fs::create_dir_all(&staging_dir)?;

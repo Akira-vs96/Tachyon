@@ -53,10 +53,29 @@ pub struct GuiState {
 
 impl GuiState {
     pub fn init() -> Self {
-        let config = AppConfig::load_or_default().unwrap_or_default();
-        let store = AppConfig::default_db_path()
-            .ok()
-            .and_then(|p| StateStore::open(&p).ok());
+        let config = match AppConfig::load_or_default() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                tracing::warn!("failed to load config, using defaults: {err}");
+                AppConfig::default()
+            }
+        };
+        let store = match AppConfig::default_db_path() {
+            Ok(path) => match StateStore::open(&path) {
+                Ok(st) => {
+                    tracing::info!(db_path = %path.display(), "opened SQLite state store");
+                    Some(st)
+                }
+                Err(err) => {
+                    tracing::error!(db_path = %path.display(), "failed to open SQLite state store: {err}");
+                    None
+                }
+            },
+            Err(err) => {
+                tracing::error!("failed to resolve SQLite state store path: {err}");
+                None
+            }
+        };
 
         let mut initial_transfers = HashMap::new();
         if let Some(st) = &store {

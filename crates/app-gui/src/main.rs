@@ -3,18 +3,16 @@
 
 mod clipboard;
 mod commands;
+mod logging;
 mod state;
 
 use std::sync::Arc;
 
 use state::GuiState;
-use tauri::{DragDropEvent, Emitter, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_target(false)
-        .init();
+    let log_path = logging::init_logging();
 
     let gui_state = Arc::new(GuiState::init());
     let enable_clipboard = gui_state.config.clipboard_monitor;
@@ -35,6 +33,10 @@ fn main() {
             commands::set_warp_connection,
         ])
         .setup(move |app| {
+            match app.path().app_data_dir() {
+                Ok(dir) => tracing::info!(app_data_dir = %dir.display(), "Tauri app setup complete"),
+                Err(err) => tracing::warn!("unable to resolve Tauri app_data_dir: {err}"),
+            }
             if enable_clipboard {
                 clipboard::spawn_clipboard_watcher(app.handle().clone());
             }
@@ -52,6 +54,8 @@ fn main() {
         .run(tauri::generate_context!());
 
     if let Err(err) = app {
+        tracing::error!("failed to run Tachyon GUI: {err}");
+        logging::append_log_line(&log_path, "FATAL", &format!("failed to run Tachyon GUI: {err}"));
         eprintln!("failed to run Tachyon GUI: {err}");
     }
 }

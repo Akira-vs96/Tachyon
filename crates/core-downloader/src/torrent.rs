@@ -36,7 +36,7 @@ pub struct TorrentOptions {
 impl Default for TorrentOptions {
     fn default() -> Self {
         Self {
-            output_dir: PathBuf::from("."),
+            output_dir: core_state::AppConfig::default_download_dir(),
             only_files: None,
             sequential: false,
             upload_limit_bps: None,

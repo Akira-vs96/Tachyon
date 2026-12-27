@@ -45,7 +45,7 @@ pub struct DownloadOptions {
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
-            output_dir: PathBuf::from("."),
+            output_dir: core_state::AppConfig::default_download_dir(),
             output_path: None,
             connections: 16,
             min_segment_size: DEFAULT_MIN_SEGMENT_SIZE,

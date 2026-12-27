@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libxdo-dev \
+            build-essential \
+            curl \
+            wget \
+            file
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Check & build frontend
+        working-directory: ui
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Setup MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build Windows release binaries for CRT check
+        if: runner.os == 'Windows'
+        run: cargo build --release -p app-cli -p app-gui
+
+      - name: Verify no external VCRUNTIME140 / MSVCP140 dependency
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binaries = @(
+            "target\release\tachyon.exe",
+            "target\release\tachyon-gui.exe"
+          )
+          $failed = $false
+          foreach ($bin in $binaries) {
+            if (-not (Test-Path $bin)) {
+              Write-Error "Missing expected binary: $bin"
+              exit 1
+            }
+            Write-Host "=== dumpbin /dependents $bin ==="
+            $out = dumpbin /dependents $bin
+            $out | Write-Host
+            $bad = $out | Select-String -Pattern "VCRUNTIME140|MSVCP140" -CaseSensitive:$false
+            if ($bad) {
+              Write-Error "Dynamic VC++ runtime dependency detected in ${bin}: $($bad -join ', ')"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }

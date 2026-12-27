@@ -140,8 +140,10 @@ fn apt_print_uris_parser() {
 
 #[tokio::test]
 async fn end_to_end_pipeline_install_and_uninstall() {
-    let zip_a = make_zip_bytes("alpha", b"#!/bin/sh\necho alpha\n");
-    let zip_b = make_zip_bytes("beta", b"#!/bin/sh\necho beta\n");
+    let alpha_bin = if cfg!(windows) { "alpha.exe" } else { "alpha" };
+    let beta_bin = if cfg!(windows) { "beta.exe" } else { "beta" };
+    let zip_a = make_zip_bytes(alpha_bin, b"#!/bin/sh\necho alpha\n");
+    let zip_b = make_zip_bytes(beta_bin, b"#!/bin/sh\necho beta\n");
 
     let app = Router::new()
         .route(
@@ -200,6 +202,6 @@ async fn end_to_end_pipeline_install_and_uninstall() {
     assert!(uninstall_package(&store, "alpha").unwrap());
     assert!(store.get_package_by_name("alpha").unwrap().is_none());
     assert!(!tmp.path().join("apps/alpha").exists());
-    assert!(!tmp.path().join("bin/alpha").exists());
+    assert!(!tmp.path().join("bin").join(alpha_bin).exists());
     assert_eq!(store.list_packages().unwrap().len(), 1);
 }

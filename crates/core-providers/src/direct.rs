@@ -47,7 +47,7 @@ fn is_probable_binary(path: &Path) -> bool {
         .map(|s| s.to_ascii_lowercase());
     #[cfg(target_os = "windows")]
     {
-        return matches!(ext.as_deref(), Some("exe"));
+        matches!(ext.as_deref(), Some("exe"))
     }
     #[cfg(not(target_os = "windows"))]
     {

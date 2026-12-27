@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use core_downloader::{
@@ -220,9 +219,7 @@ pub async fn install_package(
     target: String,
 ) -> Result<InstalledPackage, String> {
     let parsed = InstallTarget::parse(&target).map_err(|e| e.to_string())?;
-    let root = AppConfig::project_dirs()
-        .map(|d| d.data_local_dir().to_path_buf())
-        .unwrap_or_else(|_| PathBuf::from(".tachyon"));
+    let root = AppConfig::default_data_dir();
     let bin_dir = AppConfig::default_bin_dir().unwrap_or_else(|_| root.join("bin"));
     let opts = PipelineOptions {
         apps_dir: root.join("apps"),

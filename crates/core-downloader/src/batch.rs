@@ -21,7 +21,7 @@ pub struct BatchOptions {
 impl Default for BatchOptions {
     fn default() -> Self {
         Self {
-            output_dir: PathBuf::from("."),
+            output_dir: core_state::AppConfig::default_download_dir(),
             max_concurrent_files: 3,
             preserve_structure: false,
             connections_per_file: 8,

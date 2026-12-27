@@ -1,9 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Tachyon",
+  "mainBinaryName": "tachyon-gui",
   "version": "0.1.0",
   "identifier": "dev.tachyon.app",
   "build": {
+    "beforeBuildCommand": "",
     "frontendDist": "../../ui/dist",
     "devUrl": "http://localhost:5173"
   },
@@ -25,11 +27,27 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Multi-threaded downloader, pipeline package installer, and network accelerator",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "wix": {
+        "upgradeCode": "e7b4c291-5a83-4d6e-9f12-3b8a6c4e1d95"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
   }
 }
