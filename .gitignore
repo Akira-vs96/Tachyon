@@ -1,0 +1,29 @@
+# Rust / Cargo
+/target
+Cargo.lock
+
+# Frontend / Node / Tauri
+ui/node_modules
+ui/dist
+ui/.vite
+*.local
+
+# SQLite databases & runtime artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Partial downloads & metadata
+*.tachyon.part
+*.tachyon.meta.json
+.tachyon-staging-*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env
+.env.*
